@@ -6,6 +6,9 @@
 # Console: http://127.0.0.1:19001  (minioadmin / minioadmin)
 # S3 API:  http://127.0.0.1:19000  bucket mot17-models
 
+# Keep the existing MinIO volume when this checkout is renamed.
+name: cse8001---object-detection
+
 services:
   minio:
     image: elestio/minio:latest

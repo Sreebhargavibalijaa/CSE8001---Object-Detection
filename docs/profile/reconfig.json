@@ -1,0 +1,23 @@
+{
+  "mode": "local",
+  "ready_delay_s": 0.45,
+  "scale_1_to_3": {
+    "detect-640-0": 28,
+    "detect-640-1": 4,
+    "detect-640-2": 4
+  },
+  "switch": {
+    "pod": "detect-1280-0",
+    "ready_s": 0.5016959169999999,
+    "first_frame_s": 0.5031583749999997,
+    "after_ready_s": 0.0014624579999997778
+  },
+  "frames_during_switch": 18,
+  "errors": 0,
+  "final_counts": {
+    "detect-640-0": 34,
+    "detect-640-1": 10,
+    "detect-640-2": 9,
+    "detect-1280-0": 13
+  }
+}

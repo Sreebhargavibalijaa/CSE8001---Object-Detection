@@ -92,8 +92,8 @@ if want deploy; then
   banner "deploy"
   apply_pipeline
   kubectl apply -f k8s/monitoring.yaml
-  kubectl -n "$NS" rollout restart deployment/detect deployment/evaluate deployment/gateway statefulset/track
-  for w in deployment/detect statefulset/track deployment/evaluate deployment/gateway; do
+  kubectl -n "$NS" rollout restart deployment/detect-640 deployment/evaluate deployment/gateway statefulset/track
+  for w in deployment/detect-640 statefulset/track deployment/evaluate deployment/gateway; do
     kubectl -n "$NS" rollout status "$w" --timeout=600s
   done
   kubectl -n "$NS" get pods
@@ -128,9 +128,9 @@ fi
 if want restore; then
   banner "restore manifest defaults"
   # The sweep patched env / resources / replicas; recreate the two stages from the manifest.
-  kubectl -n "$NS" delete deployment/detect statefulset/track --wait=true
+  kubectl -n "$NS" delete deployment/detect deployment/detect-640 deployment/detect-1280 statefulset/track --ignore-not-found --wait=true
   apply_pipeline
-  kubectl -n "$NS" rollout status deployment/detect --timeout=600s
+  kubectl -n "$NS" rollout status deployment/detect-640 --timeout=600s
   kubectl -n "$NS" rollout status statefulset/track --timeout=600s
 fi
 

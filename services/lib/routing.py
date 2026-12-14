@@ -8,7 +8,10 @@ pod, in order:
     track-{shard}.track.<namespace>.svc.cluster.local:50051
 
 Detection is stateless and can land on any detect replica.
-Scaling the tracker mid-stream remaps hashes; do it between videos.
+
+Keep TRACKER_REPLICAS at 1. The replica count is the hash modulus, so
+changing it sends each stream to a tracker that does not hold its history.
+One tracker is far above peak load; scale detectors only.
 """
 
 from __future__ import annotations

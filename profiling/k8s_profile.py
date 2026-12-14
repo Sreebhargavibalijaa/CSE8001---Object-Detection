@@ -60,7 +60,8 @@ BATCHES = (1, 4, 8)
 REFERENCE = {"detect": "yolo26n-pt-imgsz640", "track": "bytetrack", "batch": 1,
              "replicas": 1, "cores": 1}
 TRACK_UPSTREAM = "yolo26n-pt-imgsz640"  # cached detections fed to the tracker in T6
-STAGES = {"detect": ("deployment", "detect"), "track": ("statefulset", "track")}
+STAGES = {"detect": ("deployment", "detect-640"), "track": ("statefulset", "track")}
+CONTAINERS = {"detect": "detect", "track": "track"}
 MEMORY = {"detect": ("1Gi", "3Gi"), "track": ("512Mi", "1Gi")}
 GRPC_OPTIONS = [("grpc.max_send_message_length", 32 << 20),
                 ("grpc.max_receive_message_length", 32 << 20)]
@@ -106,6 +107,7 @@ class Cluster:
 
     def apply(self, stage, variant, batch, replicas, cores):
         kind, name = STAGES[stage]
+        container = CONTAINERS[stage]
         wanted = (variant, int(batch), int(replicas), int(cores))
         if self.applied.get(stage) != wanted:
             cpu = str(int(cores))
@@ -120,7 +122,7 @@ class Cluster:
                     "metadata": {"annotations": {
                         "profiling/config": f"{variant}|b{batch}|c{cores}"}},
                     "spec": {"containers": [{
-                        "name": name,
+                        "name": container,
                         "env": [
                             {"name": "MODEL_NAME", "value": variant},
                             {"name": "BATCH_SIZE", "value": str(batch)},
@@ -246,32 +248,15 @@ class LoadPool:
         self.base = len(stream_frames(max_frames=frames_per_sequence, replays=1))
 
     def take(self, count, rate=None):
-        """`count` requests as concurrent streams of about 30 FPS each.
+        """`count` frames on the three test-slice streams.
 
-        Load = concurrent streams x frames/s (guide), so at `rate` requests/s we run
-        max(3, ceil(rate / 30)) streams side by side. Every stream is one test-slice
-        sequence replay with its own stream id; when a stream ends, the next replay
-        continues in the same lane.
+        The open-loop sender walks this list at `rate` frames/s total. The list
+        round-robins 02, 04, 09, so each stream is offered rate/3 and stays in
+        frame order. `rate` does not add streams: load is these three sequences.
         """
-        lanes = max(3, math.ceil((rate or 0) / 30.0))
-        per_stream = self.frames_per_sequence
-        streams_needed = max(lanes, math.ceil(count / per_stream) + lanes)
-        replays = max(1, math.ceil(streams_needed / 3))
-        items = stream_frames(max_frames=self.frames_per_sequence, replays=replays)
-        streams = {}
-        for item in items:
-            streams.setdefault(item.stream_id, []).append(item)
-        lane_items = [[] for _ in range(lanes)]
-        for index, frames in enumerate(streams.values()):
-            lane_items[index % lanes].extend(frames)
-        out = []
-        for position in range(max(len(lane) for lane in lane_items)):
-            for lane in lane_items:
-                if position < len(lane):
-                    out.append(lane[position])
-            if len(out) >= count:
-                break
-        return out[:count]
+        del rate
+        from loadgen.pool import equal_split_trace
+        return equal_split_trace(count, max_frames=self.frames_per_sequence)
 
     def jpeg_bytes(self, path):
         data = self.jpeg.get(path)
@@ -746,6 +731,44 @@ def profile_stages(args):
 
 # --------------------------------------------------------------------------- T7 end to end
 
+def tracker_plan(t6, variant, need_rps):
+    """One tracker replica. Do not scale it with load.
+
+    Frames are routed by md5(stream_id) % replicas. A different replica count
+    sends in-flight streams to a pod that does not hold their Kalman state.
+    T6 puts one tracker far above the SLA peak, so extra capacity is added on
+    the detector only. Batch and cores stay on the cheapest 1-replica plan;
+    the quoted capacity is that single replica's measured SLO throughput.
+    """
+    plan = capacity_plan(t6, "track", variant, need_rps, 1)
+    if plan is None:
+        return None
+    measured = [r for r in t6 if r["stage"] == "track" and r["variant"] == variant
+                and int(r["replicas"]) == 1
+                and int(r["cores_per_replica"]) == plan["cores"]
+                and int(r["batch"]) == plan["batch"]
+                and r["max_throughput_slo_rps"] not in ("", "None")]
+    if measured:
+        plan["capacity_per_replica"] = min(float(r["max_throughput_slo_rps"]) for r in measured)
+        plan["short"] = plan["capacity_per_replica"] < need_rps
+    plan["replicas"] = 1
+    plan["cost"] = plan["cores"]
+    return plan
+
+
+def tracker_fixed_note(plan, need_rps):
+    rate = plan["capacity_per_replica"]
+    note = (
+        f"tracker replicas fixed at 1 (batch {plan['batch']}, {plan['cores']} core, "
+        f"T6 SLO throughput {rate:.0f} rps). "
+        "Frames are routed by md5(stream_id) % replicas, so changing the "
+        "replica count would send streams to a tracker without their history. "
+    )
+    if rate >= need_rps:
+        return note + "One tracker is far above this load, so only detectors are scaled."
+    return note + "Tracker replica count stays at 1; only detectors are scaled."
+
+
 def capacity_plan(t6, stage, variant, need_rps, max_replicas):
     """Cheapest (replicas, cores, batch) from T6 single-replica capacity, assuming linear scale-out."""
     best = None
@@ -776,6 +799,9 @@ def capacity_plan(t6, stage, variant, need_rps, max_replicas):
 
 
 def profile_e2e(args):
+    if args.max_track_replicas != 1:
+        log("ignoring --max-track-replicas: the tracker stays at 1 replica "
+            "(md5(stream_id) % replicas). Scale detectors only.")
     sla = load_sla(args.sla)
     slo_s = float(sla["slo_p95_s"])
     t0 = float(sla["T0_rps"])
@@ -803,7 +829,7 @@ def profile_e2e(args):
         log(f"T7 [{index}/{len(combos)}] {detect} + {track} at {multiplier} x T0 = {need:.1f} rps "
             f"(elapsed {(time.time() - started) / 60:.0f} min)")
         d_plan = capacity_plan(t6, "detect", detect, need, args.max_detect_replicas)
-        t_plan = capacity_plan(t6, "track", track, need, args.max_track_replicas)
+        t_plan = tracker_plan(t6, track, need)
         row = {
             "detect": detect, "track": track, "load_multiplier": multiplier, "target_rps": need,
             "hota": acc_value(accuracy, detect, track),
@@ -825,8 +851,10 @@ def profile_e2e(args):
             notes.append(f"detect replicas capped {d_plan['replicas']}->{spare} by core budget "
                          f"{args.core_budget}")
             d_plan["replicas"], d_plan["cost"] = spare, spare * d_plan["cores"]
+        notes.append(tracker_fixed_note(t_plan, need))
         if d_plan["short"] or t_plan["short"]:
-            notes.append("T6 capacity x replica cap is below the target rate")
+            notes.append("T6 capacity x replica cap is below the target rate; "
+                         "tracker replicas stay at 1")
         try:
             d_pods = cluster.apply("detect", detect, d_plan["batch"], d_plan["replicas"], d_plan["cores"])
             t_pods = cluster.apply("track", track, t_plan["batch"], t_plan["replicas"], t_plan["cores"])
@@ -976,7 +1004,8 @@ def main():
     parser.add_argument("--e2e-retries", type=int, default=3,
                         help="times to add detect replicas when an end-to-end config misses the SLA")
     parser.add_argument("--max-detect-replicas", type=int, default=10)
-    parser.add_argument("--max-track-replicas", type=int, default=4)
+    parser.add_argument("--max-track-replicas", type=int, default=1,
+                        help="ignored unless 1: frames use md5(stream_id) %% replicas, so the tracker stays at 1 replica")
     parser.add_argument("--core-budget", type=int, default=14,
                         help="max cores for detect+track pods together (VM has 16 vCPU)")
     parser.add_argument("--max-throttled-pct", type=float, default=35.0,

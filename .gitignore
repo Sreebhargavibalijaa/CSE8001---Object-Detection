@@ -31,3 +31,11 @@ docs/profile/run_k8s_*.log
 *.tar.gz
 *.tgz
 vm_results/
+
+# Reports stay local
+*.pdf
+*.docx
+
+# Demo job frames and videos
+web/jobs/
+docs/profile/long_1280*.log

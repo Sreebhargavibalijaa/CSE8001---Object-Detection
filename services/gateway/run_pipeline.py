@@ -20,6 +20,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "mot_pipeline (Object_Detection + Tracking
 
 from common import image_frames, load_sequence  # noqa: E402
 from services import mot_pb2, mot_pb2_grpc  # noqa: E402
+from services.lib.detect_router import DetectRouter  # noqa: E402
 from services.lib.routing import tracker_target  # noqa: E402
 
 
@@ -45,22 +46,32 @@ def main():
     parser.add_argument("--dataset-root", default=os.environ.get("DATASET_ROOT", str(ROOT / "MOT17")))
     parser.add_argument("--sequence", default=os.environ.get("SEQUENCE", "MOT17-02-DPM"))
     parser.add_argument("--max-frames", type=int, default=int(os.environ.get("MAX_FRAMES", 30)))
-    parser.add_argument("--detect-addr", default=os.environ.get("DETECT_ADDR", "127.0.0.1:50051"))
+    parser.add_argument("--detect-addr", default=os.environ.get("DETECT_ADDR"))
     parser.add_argument("--evaluate-addr", default=os.environ.get("EVALUATE_ADDR", "127.0.0.1:50053"))
     args = parser.parse_args()
 
     sequence = load_sequence(args.dataset_root, args.sequence)
     frames = image_frames(sequence, args.max_frames)
-    detect_ch, detector = stub(mot_pb2_grpc.DetectorStub, args.detect_addr)
+    router = None
+    detect_ch = None
+    if os.environ.get("DETECT_ROUTER") == "1" and not args.detect_addr:
+        router = DetectRouter.from_cluster()
+
+        def detect_call(frame):
+            return router.detect(mot_pb2.DetectRequest(frames=[frame]))
+    else:
+        detect_ch, detector = stub(mot_pb2_grpc.DetectorStub, args.detect_addr or "127.0.0.1:50051")
+
+        def detect_call(frame):
+            return detector.Detect(mot_pb2.DetectRequest(frames=[frame]))
     eval_ch, evaluator = stub(mot_pb2_grpc.EvaluatorStub, args.evaluate_addr)
     track_stubs = {}
     all_tracks = []
     started = time.perf_counter()
     for frame_id, path in frames:
         jpeg, width, height = encode(path)
-        detected = detector.Detect(mot_pb2.DetectRequest(frames=[
-            mot_pb2.Frame(stream_id=sequence.name, frame_id=frame_id, jpeg=jpeg,
-                          width=width, height=height)]))
+        detected = detect_call(mot_pb2.Frame(
+            stream_id=sequence.name, frame_id=frame_id, jpeg=jpeg, width=width, height=height))
         boxes = detected.detections[0].boxes if detected.detections else []
         target, shard, replicas = tracker_target(sequence.name)
         if target not in track_stubs:
@@ -79,7 +90,10 @@ def main():
     print(f"motion pass {scored.assertion_pass_rate:.1f}%  "
           f"({scored.assertions_failed}/{scored.assertions_checked} failed)  "
           f"HOTA {scored.hota:.1f}  MOTA {scored.mota:.1f}  Recall {scored.recall:.1f}")
-    detect_ch.close()
+    if detect_ch is not None:
+        detect_ch.close()
+    if router is not None:
+        router.close()
     eval_ch.close()
 
 

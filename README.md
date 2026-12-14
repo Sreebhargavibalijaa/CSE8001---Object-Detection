@@ -79,6 +79,26 @@ The deploy step fills in this VM's private IP (for MinIO) and the MOT17 path in
 `ssh -L 3000:127.0.0.1:3000 cc@<floating-ip> -N` and open http://localhost:3000. Sign in as
 `admin` / `admin` and open dashboard **MOT17 pipeline** (folder MOT17).
 
+### Running Grafana locally with Docker Desktop
+
+Enable Kubernetes in Docker Desktop, select the `docker-desktop` kubectl context,
+and place the MOT17 dataset in `MOT17/` at the root of this checkout. From this
+directory, deploy and open the dashboard:
+
+```bash
+./scripts/deploy.sh
+./scripts/dashboard.sh
+```
+
+The deployment uses this checkout's dataset and starts MinIO with the existing
+Compose model volume. On a fresh machine, seed MinIO as described in the model
+registry section. If `mot17-serve:local` is already built,
+`REUSE_IMAGE=1 ./scripts/deploy.sh` skips the image build.
+
+The dashboard script prints free local URLs for Grafana and Prometheus and runs
+600 frames to generate metrics. Use `FRAMES=30 ./scripts/dashboard.sh` for a
+shorter run, and keep the terminal open while viewing the dashboard.
+
 ### Milestone 2 results (course VM, 16 vCPU, CPU only)
 
 | SLA item | Value |
@@ -89,6 +109,10 @@ The deploy step fills in this VM's private IP (for MinIO) and the MOT17 path in
 
 At the target rate, **YOLO26n-640 (PyTorch) + ByteTrack** meets the SLA with 5 detector
 replicas x 1 core + 1 tracker x 1 core (**cost 6 cores**, p95 156 ms, HOTA 36.6).
+The tracker stays at one replica. Frames are routed by `md5(stream_id) % replicas`, so
+changing the number of trackers would send streams to a tracker without their history.
+One tracker is far above the 34.9 frames/s peak (T6: ByteTrack at 1 replica x 1 core
+sustains about 123 frames/s inside the SLO), so scale only detectors.
 Details: `docs/profile/t7_summary.json` and the plots in `docs/plots/`.
 
 > Older results from Milestone 1 (7-sequence sweep on a laptop) are kept in

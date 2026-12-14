@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import socket
 from concurrent import futures
 
 import grpc
@@ -27,4 +28,5 @@ def timing_metadata(context, queue_s, infer_s):
     context.set_trailing_metadata((
         ("x-queue-ms", f"{queue_s * 1000:.3f}"),
         ("x-infer-ms", f"{infer_s * 1000:.3f}"),
+        ("x-pod", os.environ.get("POD_NAME", socket.gethostname())),
     ))
