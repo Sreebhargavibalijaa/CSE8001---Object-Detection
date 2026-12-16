@@ -113,7 +113,9 @@ class DetectorService(mot_pb2_grpc.DetectorServicer):
     def Detect(self, request, context):
         started = time.perf_counter()
         try:
-            response, queue_s, infer_s = self.batcher.submit_timed(request)
+            remaining = context.time_remaining()
+            expires_at = None if remaining is None else started + remaining
+            response, queue_s, infer_s = self.batcher.submit_timed(request, expires_at=expires_at)
             self.metrics.observe(time.perf_counter() - started, True)
             timing_metadata(context, queue_s, infer_s)
             return response

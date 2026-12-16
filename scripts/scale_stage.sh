@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# Scripted scale for a pipeline stage (T4).
-# Detectors are stateless and are the only stage we scale.
-# The tracker stays at 1 replica: frames are routed by md5(stream_id) % replicas,
-# so a different count sends streams to a tracker without their history.
-# One tracker is far above peak load.
+# Scale a pipeline stage. Only detectors are scaled; the tracker stays at 1 replica
+# because streams are routed by md5(stream_id) % replicas.
 set -euo pipefail
 
 NS="${NS:-mot17}"

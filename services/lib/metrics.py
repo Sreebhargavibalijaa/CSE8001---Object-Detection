@@ -16,12 +16,17 @@ class StageMetrics:
         self.queue_length = Gauge("mot_queue_length", "Requests waiting to be batched", ["stage"])
         self.batch_size = Gauge("mot_batch_size", "Last processed batch size", ["stage"])
         self.assertions = Counter("mot_assertion_total", "Assertion outcomes", ["stage", "result"])
+        self.shed_total = Counter("mot_shed_total", "Requests dropped because the client deadline passed",
+                                  ["stage"])
         self.set_queue(0)
         self.set_batch(0)
 
     def observe(self, seconds, ok=True):
         self.latency.labels(stage=self.stage).observe(seconds)
         self.requests.labels(stage=self.stage, status="ok" if ok else "error").inc()
+
+    def shed(self):
+        self.shed_total.labels(stage=self.stage).inc()
 
     def set_queue(self, value):
         self.queue_length.labels(stage=self.stage).set(value)

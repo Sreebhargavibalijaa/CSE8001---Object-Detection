@@ -21,3 +21,7 @@ eval_slices/MOT17_*
 **/registry/artifacts
 docs/profile
 docs/.mpl
+# M3 run results and figures
+runs
+docs/plots
+docs/m3

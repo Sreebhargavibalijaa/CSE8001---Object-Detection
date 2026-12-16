@@ -60,9 +60,10 @@ BATCHES = (1, 4, 8)
 REFERENCE = {"detect": "yolo26n-pt-imgsz640", "track": "bytetrack", "batch": 1,
              "replicas": 1, "cores": 1}
 TRACK_UPSTREAM = "yolo26n-pt-imgsz640"  # cached detections fed to the tracker in T6
-STAGES = {"detect": ("deployment", "detect-640"), "track": ("statefulset", "track")}
-CONTAINERS = {"detect": "detect", "track": "track"}
-MEMORY = {"detect": ("1Gi", "3Gi"), "track": ("512Mi", "1Gi")}
+STAGES = {"detect": ("deployment", "detect-640"), "track": ("statefulset", "track"),
+          "detect-1280": ("deployment", "detect-1280")}
+CONTAINERS = {"detect": "detect", "track": "track", "detect-1280": "detect"}
+MEMORY = {"detect": ("1Gi", "3Gi"), "track": ("512Mi", "1Gi"), "detect-1280": ("1Gi", "3Gi")}
 GRPC_OPTIONS = [("grpc.max_send_message_length", 32 << 20),
                 ("grpc.max_receive_message_length", 32 << 20)]
 ACCURACY_CSV = PIPELINE / "results" / "guide_eval_vm" / "test_summary.csv"
@@ -342,7 +343,13 @@ class Prober:
         count = count or int(min(self.args.max_requests,
                                  max(self.args.min_requests, round(rate * self.args.seconds))))
         items = self.pool.take(count, rate)
-        records = run_open_loop(factory(), items, rate, workers=self.args.workers)
+        offsets = None
+        if getattr(self.args, "arrivals", "regular") == "poisson":
+            import numpy as np
+            rng = np.random.default_rng(8001 + int(round(rate * 1000)))
+            gaps = rng.exponential(1.0 / rate, len(items))
+            offsets = [0.0] + list(np.cumsum(gaps)[:-1])
+        records = run_open_loop(factory(), items, rate, workers=self.args.workers, offsets=offsets)
         for row in records:
             # Open loop: latency counts from the scheduled send time, so time spent
             # waiting for a free client thread is not hidden. That wait is queueing.
@@ -430,6 +437,22 @@ class Prober:
             else:
                 hi = mid
         return best_rate, best, low, False
+
+
+class RecordingProber(Prober):
+    """Prober that keeps every probe summary (target rate, p95, pass/fail, wall time)."""
+
+    def __init__(self, pool, args, slo_s=None):
+        super().__init__(pool, args, slo_s)
+        self.history = []
+
+    def run(self, factory, rate, count=None):
+        started = time.time()
+        summary = super().run(factory, rate, count)
+        summary["wall_s"] = time.time() - started
+        summary["meets_slo"] = self.meets(summary) if self.slo_s is not None else None
+        self.history.append(summary)
+        return summary
 
 
 def fmt(value):
@@ -729,6 +752,111 @@ def profile_stages(args):
     log(f"T6 done -> {out}")
 
 
+# --------------------------------------------------------------------------- M3 T2 (long runs)
+
+LONG_VARIANT = "yolo26n-pt-imgsz1280"
+LONG_FIELDS = [
+    "variant", "batch", "replicas", "cores_per_replica", "probe_seconds", "arrivals", "detector_budget_ms",
+    "max_throughput_slo_rps", "frames_per_s_per_core", "p50_ms", "p95_ms", "p99_ms",
+    "requests_at_max", "seconds_at_max", "slo_attainment_pct", "errors", "probes",
+    "low_load_p95_ms", "cpu_throttled_pct", "accuracy_hota", "slo_p95_ms", "notes",
+    "measured_on", "measured_at",
+]
+PROBE_KEYS = ("target_rps", "achieved_rps", "n", "errors", "p50_ms", "p95_ms", "p99_ms",
+              "queue_p95_ms", "infer_p95_ms", "slo_attainment_pct", "meets_slo", "wall_s")
+
+
+def long_stage(variant):
+    """1280 px variants run in Deployment detect-1280, all others in detect-640."""
+    return "detect-1280" if "1280" in variant else "detect"
+
+
+def profile_long(args):
+    """M3 T2: max throughput within the SLO of ONE detector replica, long probes.
+
+    Same harness as T6 (a real pod on this node with requests = limits = cores,
+    gRPC, open-loop arrivals, the three test-slice streams in frame order), but
+    every search probe lasts --long-seconds (default 300 s = 5 minutes), so the
+    reported maximum comes from a run of that length. The search grows the rate
+    until a probe fails, then bisects between the last pass and the first fail.
+
+    T2.1: 1280 px at 2 and 3 cores (defaults). C1: --long-variant
+    yolo26n-pt-imgsz640 --long-cores 1. Rows are keyed by (variant, cores).
+    """
+    sla = load_sla(args.sla)
+    # The SLO is end to end (detector + tracker); the detector's share leaves the tracker allowance.
+    slo_s = float(sla["slo_p95_s"]) - args.tracker_allowance_ms / 1000.0
+    accuracy = load_accuracy()
+    suffix = "_poisson" if args.arrivals == "poisson" else ""
+    out_csv = Path(args.out) / f"t2_long{suffix}.csv"
+    out_json = Path(args.out) / f"t2_long{suffix}.json"
+    old_rows = [r for r in read_rows(out_csv)
+                if abs(float(r["slo_p95_ms"] or 0) - slo_s * 1000) <= 0.5]
+    done = {(r["variant"], r["cores_per_replica"]) for r in old_rows} if args.resume else set()
+    if out_csv.is_file() and not args.resume:
+        out_csv.rename(out_csv.with_suffix(f".{datetime.now():%Y%m%d_%H%M%S}.bak"))
+    report = json.loads(out_json.read_text(encoding="utf-8")) if (args.resume and out_json.is_file()) else {}
+    report.update({"slo_p95_ms": slo_s * 1000, "arrivals": args.arrivals,
+                   "end_to_end_slo_ms": float(sla["slo_p95_s"]) * 1000,
+                   "tracker_allowance_ms": args.tracker_allowance_ms,
+                   "load": "three test-slice streams (MOT17-02/04/09-FRCNN), round-robin, each in frame order; "
+                           "total rate split equally"})
+    report.setdefault("runs", {})
+
+    probe_args = argparse.Namespace(**vars(args))
+    probe_args.seconds = args.long_seconds
+    probe_args.rounds = args.long_rounds
+    probe_args.max_requests = 10 ** 9  # never cut a probe short of --long-seconds
+    pool = LoadPool(args.frames_per_sequence)
+    cluster = Cluster()
+    where = measured_on()
+    points = [(variant, cores) for variant in args.long_variant for cores in args.long_cores]
+    for variant, cores in points:
+        if (variant, str(cores)) in done:
+            log(f"T2 {variant} at {cores} cores already measured; skipping (--resume)")
+            continue
+        stage = long_stage(variant)
+        hota = acc_value(accuracy, variant, "bytetrack")
+        log(f"T2 {variant}: 1 replica x {cores} cores, batch {args.long_batch}, "
+            f"{args.long_seconds:.0f} s probes ({STAGES[stage][1]})")
+        pods = cluster.apply(stage, variant, args.long_batch, 1, cores)
+        client = DetectClient(pods)
+        client.warm(pool.frame(pool.take(1)[0], "warmup"))
+        prober = RecordingProber(pool, probe_args, slo_s)
+        before = cluster.cpu_stat(pods)
+        rate, at_rate, low, capped = prober.max_rate(detect_sender(pool, client), 1)
+        throttled = cluster.throttled_pct(before, cluster.cpu_stat(pods))
+        client.close()
+        probes = [{k: probe.get(k) for k in PROBE_KEYS} for probe in prober.history]
+        note = breakdown_note(at_rate) if at_rate else ""
+        if capped:
+            note += f"; reached generator cap {args.max_rate:.0f} rps"
+        if not rate:
+            note += "; p95 above SLO even at low load"
+        row = {
+            "variant": variant, "batch": args.long_batch, "replicas": 1, "arrivals": args.arrivals,
+            "detector_budget_ms": round(slo_s * 1000, 1),
+            "cores_per_replica": cores, "probe_seconds": args.long_seconds,
+            "max_throughput_slo_rps": rate, "frames_per_s_per_core": (rate or 0) / cores,
+            "p50_ms": at_rate.get("p50_ms"), "p95_ms": at_rate.get("p95_ms"),
+            "p99_ms": at_rate.get("p99_ms"), "requests_at_max": at_rate.get("n"),
+            "seconds_at_max": at_rate.get("wall_s"),
+            "slo_attainment_pct": at_rate.get("slo_attainment_pct"),
+            "errors": at_rate.get("errors"), "probes": len(probes),
+            "low_load_p95_ms": low.get("p95_ms"), "cpu_throttled_pct": throttled,
+            "accuracy_hota": hota, "slo_p95_ms": slo_s * 1000, "notes": note,
+            "measured_on": where, "measured_at": datetime.now().isoformat(timespec="seconds"),
+        }
+        append_row(out_csv, LONG_FIELDS, row)
+        report["runs"][f"{variant}@{cores}"] = {"summary": row, "probes": probes}
+        out_json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        log(f"    -> {variant} at {cores} cores: max {(rate or 0):.2f} frames/s within the SLO "
+            f"(p95 {fmt(at_rate.get('p95_ms'))} ms over a {fmt(at_rate.get('wall_s'))} s run)")
+    kubectl("scale", "deployment/detect-1280", "--replicas=0")
+    log(f"T2 done -> {out_csv}; detect-1280 scaled back to 0 "
+        f"(run ./run_profile_k8s.sh restore to put both detector Deployments back to the manifest)")
+
+
 # --------------------------------------------------------------------------- T7 end to end
 
 def tracker_plan(t6, variant, need_rps):
@@ -978,7 +1106,7 @@ def write_t7_summary(rows, path):
 
 def main():
     parser = argparse.ArgumentParser(description="T5-T7 profiling on the k3s deployment")
-    parser.add_argument("command", choices=["preflight", "calibrate", "stages", "e2e", "all"])
+    parser.add_argument("command", choices=["preflight", "calibrate", "stages", "e2e", "all", "long"])
     parser.add_argument("--stage", choices=["detect", "track", "both"], default="both")
     parser.add_argument("--sla", default=str(ROOT / "docs" / "sla.json"))
     parser.add_argument("--out", default=str(ROOT / "docs" / "profile"))
@@ -1010,7 +1138,23 @@ def main():
                         help="max cores for detect+track pods together (VM has 16 vCPU)")
     parser.add_argument("--max-throttled-pct", type=float, default=35.0,
                         help="preflight fails above this CPU throttling at half load")
+    parser.add_argument("--arrivals", choices=["regular", "poisson"], default="regular",
+                        help="probe arrivals: evenly spaced (M2) or Poisson (the M3 traces)")
+    parser.add_argument("--tracker-allowance-ms", type=float, default=0.0,
+                        help="long: part of the end-to-end SLO left for the tracker step")
+    parser.add_argument("--long-variant", nargs="+", default=[LONG_VARIANT],
+                        help="long: detector variants to measure (registry names)")
+    parser.add_argument("--long-cores", type=int, nargs="+", default=[2, 3],
+                        help="long: cores of the single replica")
+    parser.add_argument("--long-seconds", type=float, default=300.0,
+                        help="long: length of every search probe (M3 asks for >= 5 minutes at 1280 px)")
+    parser.add_argument("--long-batch", type=int, default=1,
+                        help="long: batch size (T6: batch 4/8 at 1280 px missed the SLO at 2 cores)")
+    parser.add_argument("--long-rounds", type=int, default=5,
+                        help="long: bisection rounds (stops early once within 8%%)")
     args = parser.parse_args()
+    if args.command == "long":
+        profile_long(args)
     if args.command in ("preflight", "all"):
         preflight(args)
     if args.command in ("calibrate", "all"):

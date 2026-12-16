@@ -3,8 +3,7 @@ kind: Namespace
 metadata:
   name: mot17
 ---
-# Active resolution. The frame router reads this and does not move traffic
-# until switch_resolution.sh updates it, which is after the new Deployment is Ready.
+# Active resolution: the frame router sends frames only to this Deployment.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -13,6 +12,41 @@ metadata:
 data:
   resolution: "640"
 ---
+# The frame router in the gateway pod can read the detector EndpointSlices and detect-active.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: frame-router
+  namespace: mot17
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: frame-router
+  namespace: mot17
+rules:
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["detect-active"]
+    verbs: ["get", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: frame-router
+  namespace: mot17
+subjects:
+  - kind: ServiceAccount
+    name: frame-router
+    namespace: mot17
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: frame-router
+---
 apiVersion: v1
 kind: Service
 metadata:
@@ -20,7 +54,7 @@ metadata:
   namespace: mot17
 spec:
   selector:
-    app: detect
+    stage: detect
   ports:
     - name: grpc
       port: 50051
@@ -90,6 +124,11 @@ spec:
           image: mot17-serve:local
           imagePullPolicy: IfNotPresent
           command: ["python", "-m", "services.detect.server"]
+          # finish frames already in flight before the pod stops
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "3"]
           ports:
             - containerPort: 50051
               name: grpc
@@ -111,7 +150,16 @@ spec:
             - name: MINIO_SECRET_KEY
               value: minioadmin
             - name: BATCH_SIZE
-              value: "4"
+              value: "1"
+            # one thread per core, as in the T2 measurement
+            - name: OMP_NUM_THREADS
+              value: "1"
+            - name: MKL_NUM_THREADS
+              value: "1"
+            - name: OPENBLAS_NUM_THREADS
+              value: "1"
+            - name: GRPC_WORKERS
+              value: "64"
             - name: BATCH_TIMEOUT
               value: "0.05"
             - name: DEVICE
@@ -120,19 +168,24 @@ spec:
               value: "50051"
             - name: METRICS_PORT
               value: "8080"
+          # requests = limits, as in the capacity table
           resources:
             requests:
-              cpu: "500m"
+              cpu: "1"
               memory: "1Gi"
             limits:
-              cpu: "2"
+              cpu: "1"
               memory: "3Gi"
+          # Ready once the model is loaded; checked every second
           readinessProbe:
             httpGet:
               path: /metrics
               port: 8080
-            initialDelaySeconds: 20
-            periodSeconds: 10
+            initialDelaySeconds: 2
+            periodSeconds: 1
+            # do not drop a busy pod because of one slow probe
+            timeoutSeconds: 2
+            failureThreshold: 5
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -159,6 +212,11 @@ spec:
           image: mot17-serve:local
           imagePullPolicy: IfNotPresent
           command: ["python", "-m", "services.detect.server"]
+          # finish frames already in flight before the pod stops
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "3"]
           ports:
             - containerPort: 50051
               name: grpc
@@ -180,7 +238,16 @@ spec:
             - name: MINIO_SECRET_KEY
               value: minioadmin
             - name: BATCH_SIZE
-              value: "4"
+              value: "1"
+            # one thread per core, as in the T2 measurement
+            - name: OMP_NUM_THREADS
+              value: "2"
+            - name: MKL_NUM_THREADS
+              value: "2"
+            - name: OPENBLAS_NUM_THREADS
+              value: "2"
+            - name: GRPC_WORKERS
+              value: "64"
             - name: BATCH_TIMEOUT
               value: "0.05"
             - name: DEVICE
@@ -189,19 +256,24 @@ spec:
               value: "50051"
             - name: METRICS_PORT
               value: "8080"
+          # requests = limits, as in the capacity table
           resources:
             requests:
-              cpu: "500m"
+              cpu: "2"
               memory: "1Gi"
             limits:
               cpu: "2"
               memory: "3Gi"
+          # Ready once the model is loaded; checked every second
           readinessProbe:
             httpGet:
               path: /metrics
               port: 8080
-            initialDelaySeconds: 20
-            periodSeconds: 10
+            initialDelaySeconds: 2
+            periodSeconds: 1
+            # do not drop a busy pod because of one slow probe
+            timeoutSeconds: 2
+            failureThreshold: 5
 ---
 apiVersion: v1
 kind: Service
@@ -271,7 +343,7 @@ spec:
               value: "8080"
           resources:
             requests:
-              cpu: "200m"
+              cpu: "1"
               memory: "512Mi"
             limits:
               cpu: "1"
@@ -389,6 +461,7 @@ spec:
         app: gateway
         stage: gateway
     spec:
+      serviceAccountName: frame-router
       containers:
         - name: gateway
           image: mot17-serve:local

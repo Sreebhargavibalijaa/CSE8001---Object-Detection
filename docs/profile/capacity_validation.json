@@ -1,0 +1,55 @@
+{
+  "pass_within_slo_pct": 95.0,
+  "step": 0.9,
+  "big_step": 0.8,
+  "big_miss_pct": 85.0,
+  "checks": [
+    {
+      "config": "640@1",
+      "replicas": 7,
+      "rate_fps": 46.34,
+      "seconds": 120,
+      "passed": true,
+      "scale_after": 1.0,
+      "run_dir": "640x7_46.34fps_poisson_1797375283",
+      "frames": 5572,
+      "timeouts": 0,
+      "within_slo_pct": 97.9,
+      "detect_p95_ms": 235,
+      "tracker_p95_ms": 91,
+      "e2e_p95_ms": 280
+    },
+    {
+      "config": "1280@3",
+      "replicas": 3,
+      "rate_fps": 5.34,
+      "seconds": 120,
+      "passed": true,
+      "scale_after": 1.0,
+      "run_dir": "1280x3_5.34fps_poisson_1797375434",
+      "frames": 653,
+      "timeouts": 0,
+      "within_slo_pct": 96.0,
+      "detect_p95_ms": 280,
+      "tracker_p95_ms": 43,
+      "e2e_p95_ms": 313
+    },
+    {
+      "config": "1280@3",
+      "replicas": 2,
+      "rate_fps": 2.32,
+      "seconds": 216,
+      "passed": true,
+      "scale_after": 1.0,
+      "run_dir": "1280x2_2.32fps_poisson_1797375562",
+      "frames": 523,
+      "timeouts": 0,
+      "within_slo_pct": 95.6,
+      "detect_p95_ms": 276,
+      "tracker_p95_ms": 37,
+      "e2e_p95_ms": 308
+    }
+  ],
+  "complete": true,
+  "given_up": []
+}

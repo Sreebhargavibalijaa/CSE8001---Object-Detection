@@ -60,8 +60,11 @@ def _meets(summary, slo_s):
     )
 
 
-def run_open_loop(send, items, rate_rps, workers=256):
-    """Fire `send(item)` at `rate_rps` without waiting for previous replies."""
+def run_open_loop(send, items, rate_rps, workers=256, offsets=None):
+    """Fire `send(item)` at `rate_rps` without waiting for previous replies.
+
+    Default: evenly spaced sends (index / rate). `offsets` (seconds from start, one per
+    item) gives any other arrival pattern, e.g. Poisson."""
     if rate_rps <= 0:
         raise ValueError("rate must be positive")
     records = [None] * len(items)
@@ -101,7 +104,7 @@ def run_open_loop(send, items, rate_rps, workers=256):
     with ThreadPoolExecutor(max_workers=max(8, min(workers, max(8, len(items))))) as pool:
         futures = []
         for index, item in enumerate(items):
-            scheduled = t0 + index / float(rate_rps)
+            scheduled = t0 + (offsets[index] if offsets is not None else index / float(rate_rps))
             futures.append(pool.submit(one, index, item, scheduled))
         for future in futures:
             future.result()

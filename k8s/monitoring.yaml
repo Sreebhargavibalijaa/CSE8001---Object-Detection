@@ -27,6 +27,10 @@ data:
             target_label: stage
           - source_labels: [__meta_kubernetes_pod_name]
             target_label: pod
+      # M3 trace player (9102) and optimizer (9103) on the VM; deploy fills in NODE_IP
+      - job_name: m3-host
+        static_configs:
+          - targets: ["NODE_IP:9102", "NODE_IP:9103"]
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -203,6 +207,233 @@ data:
           "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1}, "overrides": []},
           "targets": [
             {"expr": "sum by (stage) (rate(mot_assertion_total{result=\"pass\"}[5m])) / clamp_min(sum by (stage) (rate(mot_assertion_total[5m])), 1e-9)", "legendFormat": "{{stage}}", "refId": "A"}
+          ]
+        }
+      ]
+    }
+  mot17_m3.json: |
+    {
+      "title": "MOT17 M3: load-adaptive optimizer",
+      "uid": "mot17-m3",
+      "schemaVersion": 39,
+      "timezone": "browser",
+      "refresh": "5s",
+      "tags": [
+        "mot17",
+        "m3"
+      ],
+      "time": {
+        "from": "now-15m",
+        "to": "now"
+      },
+      "templating": {
+        "list": []
+      },
+      "panels": [
+        {
+          "id": 1,
+          "type": "timeseries",
+          "title": "1. Offered vs predicted frame rate (frames/s)",
+          "gridPos": {
+            "h": 10,
+            "w": 12,
+            "x": 0,
+            "y": 0
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "min": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            }
+          },
+          "targets": [
+            {
+              "expr": "sum(rate(mot_offered_frames_total[15s]))",
+              "legendFormat": "offered (15 s rate)",
+              "refId": "A"
+            },
+            {
+              "expr": "max(mot_optimizer_observed_max_rate)",
+              "legendFormat": "optimizer: max over last minute",
+              "refId": "B"
+            },
+            {
+              "expr": "max(mot_optimizer_predicted_rate)",
+              "legendFormat": "optimizer: predicted (x1.2)",
+              "refId": "C"
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "type": "timeseries",
+          "title": "2. Active resolution (px)",
+          "gridPos": {
+            "h": 10,
+            "w": 12,
+            "x": 12,
+            "y": 0
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "lineInterpolation": "stepAfter",
+                "lineWidth": 3
+              },
+              "min": 500,
+              "max": 1400
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            }
+          },
+          "targets": [
+            {
+              "expr": "max(mot_cluster_active_resolution)",
+              "legendFormat": "active resolution",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "type": "timeseries",
+          "title": "3. Detector replicas and cores in use",
+          "gridPos": {
+            "h": 10,
+            "w": 12,
+            "x": 0,
+            "y": 10
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "lineInterpolation": "stepAfter",
+                "lineWidth": 2
+              },
+              "min": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            }
+          },
+          "targets": [
+            {
+              "expr": "max(mot_cluster_detector_replicas{resolution=\"640\"})",
+              "legendFormat": "640 px replicas (ready)",
+              "refId": "A"
+            },
+            {
+              "expr": "max(mot_cluster_detector_replicas{resolution=\"1280\"})",
+              "legendFormat": "1280 px replicas (ready)",
+              "refId": "B"
+            },
+            {
+              "expr": "max(mot_cluster_cores_in_use)",
+              "legendFormat": "cores in use (detect + track)",
+              "refId": "C"
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "type": "timeseries",
+          "title": "4. End-to-end p95 latency vs SLO (s)",
+          "gridPos": {
+            "h": 10,
+            "w": 12,
+            "x": 12,
+            "y": 10
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            }
+          },
+          "targets": [
+            {
+              "expr": "histogram_quantile(0.95, sum by (le) (rate(mot_e2e_latency_seconds_bucket[30s])))",
+              "legendFormat": "p95 end-to-end",
+              "refId": "A"
+            },
+            {
+              "expr": "max(mot_slo_seconds)",
+              "legendFormat": "SLO (324 ms)",
+              "refId": "B"
+            }
+          ]
+        },
+        {
+          "id": 5,
+          "type": "timeseries",
+          "title": "B2 only: box-shape assertion pass rate (%, border-cut boxes exempt)",
+          "gridPos": {
+            "h": 7,
+            "w": 24,
+            "x": 0,
+            "y": 20
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percent",
+              "min": 0,
+              "max": 100
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            }
+          },
+          "targets": [
+            {
+              "expr": "100 * sum(rate(mot_shape_assertion_total{result=\"pass\"}[30s])) / sum(rate(mot_shape_assertion_total[30s]))",
+              "legendFormat": "pass rate",
+              "refId": "A"
+            }
           ]
         }
       ]

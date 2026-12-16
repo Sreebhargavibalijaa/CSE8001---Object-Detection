@@ -79,26 +79,6 @@ The deploy step fills in this VM's private IP (for MinIO) and the MOT17 path in
 `ssh -L 3000:127.0.0.1:3000 cc@<floating-ip> -N` and open http://localhost:3000. Sign in as
 `admin` / `admin` and open dashboard **MOT17 pipeline** (folder MOT17).
 
-### Running Grafana locally with Docker Desktop
-
-Enable Kubernetes in Docker Desktop, select the `docker-desktop` kubectl context,
-and place the MOT17 dataset in `MOT17/` at the root of this checkout. From this
-directory, deploy and open the dashboard:
-
-```bash
-./scripts/deploy.sh
-./scripts/dashboard.sh
-```
-
-The deployment uses this checkout's dataset and starts MinIO with the existing
-Compose model volume. On a fresh machine, seed MinIO as described in the model
-registry section. If `mot17-serve:local` is already built,
-`REUSE_IMAGE=1 ./scripts/deploy.sh` skips the image build.
-
-The dashboard script prints free local URLs for Grafana and Prometheus and runs
-600 frames to generate metrics. Use `FRAMES=30 ./scripts/dashboard.sh` for a
-shorter run, and keep the terminal open while viewing the dashboard.
-
 ### Milestone 2 results (course VM, 16 vCPU, CPU only)
 
 | SLA item | Value |
@@ -109,14 +89,60 @@ shorter run, and keep the terminal open while viewing the dashboard.
 
 At the target rate, **YOLO26n-640 (PyTorch) + ByteTrack** meets the SLA with 5 detector
 replicas x 1 core + 1 tracker x 1 core (**cost 6 cores**, p95 156 ms, HOTA 36.6).
-The tracker stays at one replica. Frames are routed by `md5(stream_id) % replicas`, so
-changing the number of trackers would send streams to a tracker without their history.
-One tracker is far above the 34.9 frames/s peak (T6: ByteTrack at 1 replica x 1 core
-sustains about 123 frames/s inside the SLO), so scale only detectors.
 Details: `docs/profile/t7_summary.json` and the plots in `docs/plots/`.
 
 > Older results from Milestone 1 (7-sequence sweep on a laptop) are kept in
 > `results/REPORT.md` for reference; Milestone 2 numbers all come from the VM.
+
+
+---
+
+## Milestone 3: load-adaptive detector (course VM)
+
+The optimizer switches the detector between 640 px and 1280 px and changes the number of
+replicas as the load changes. Everything runs on one Chameleon VM (`m1.xxlarge`: 16 vCPUs,
+32 GB RAM, CPU only) with k3s.
+
+| Part | File |
+|---|---|
+| Detector Deployments `detect-640` (1 core per replica) and `detect-1280` (3 cores), ConfigMap `detect-active` | `k8s/pipeline.yaml` |
+| Frame router: sends each frame to a ready pod of the active resolution | `services/lib/detect_router.py` |
+| Trace player: sends frames on a seeded trace and measures latency | `m3/player.py` |
+| Optimizer: every 15 s, reads Prometheus and changes the deployment | `m3/optimizer.py` |
+| Grafana dashboard **MOT17 M3: load-adaptive optimizer** | `k8s/monitoring.yaml` |
+
+Only the detectors are scaled. The tracker stays at 1 replica because streams are routed
+to trackers by `md5(stream_id) % replicas`.
+
+### Run
+
+```bash
+./run_profile_k8s.sh image deploy   # build and deploy (as in Milestone 2)
+make t1          # T1: scale 1 -> 3 replicas and switch 640 <-> 1280 while frames are sent
+make t2          # T2: max frames/s of one replica, capacity table
+make calibrate   # check the capacities the optimizer uses (once, before make m3)
+make m3          # T3 + T4: optimizer, static-high and static-low runs, then all figures
+make m3-bursty   # bonus B1
+make m3-drift    # bonus B2
+```
+
+### Results
+
+- **T1:** a new detector pod serves its first frame about 9 s after the scale command, and
+  switching 640 <-> 1280 never stopped the service (1,495 frames, 0 errors).
+- **T2:** one replica handles 4.53 frames/s (1280 px, 2 cores), 5.36 (1280 px, 3 cores)
+  and 8.83 (640 px, 1 core = C1).
+- **T4** (10-minute ramp trace, Poisson arrivals, seed 8001):
+
+| | Optimizer | Static high (1280 px x4) | Static low (640 px x5) |
+|---|---|---|---|
+| SLO attainment | 99.1% | 28.1% | 98.0% |
+| Cost (core-seconds) | 3,892 | 7,809 | 3,602 |
+| HOTA on served frames | 37.1 | 30.7 | 36.8 |
+| Reconfigurations | 11 | 0 | 0 |
+
+Tables are in `docs/m3/` and `docs/profile/` (`reconfig.json`, `capacity_table.md`), and
+figures in `docs/plots/m3_*.png`.
 
 ---
 

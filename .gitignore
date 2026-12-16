@@ -36,6 +36,6 @@ vm_results/
 *.pdf
 *.docx
 
-# Demo job frames and videos
-web/jobs/
-docs/profile/long_1280*.log
+# M3 raw run data (results are summarized in docs/m3 and docs/plots)
+runs/
+*.bundle

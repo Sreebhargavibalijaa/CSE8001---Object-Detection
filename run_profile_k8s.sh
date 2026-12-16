@@ -91,7 +91,8 @@ fi
 if want deploy; then
   banner "deploy"
   apply_pipeline
-  kubectl apply -f k8s/monitoring.yaml
+  sed -e "s|NODE_IP|$(hostname -I | awk '{print $1}')|g" k8s/monitoring.yaml | kubectl apply -f -
+  kubectl -n "$NS" rollout restart deployment/prometheus deployment/grafana
   kubectl -n "$NS" rollout restart deployment/detect-640 deployment/evaluate deployment/gateway statefulset/track
   for w in deployment/detect-640 statefulset/track deployment/evaluate deployment/gateway; do
     kubectl -n "$NS" rollout status "$w" --timeout=600s

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import socket
 from concurrent import futures
 
@@ -20,6 +21,13 @@ def serve(add_servicer, metrics_port=None, grpc_port=None, workers=8):
     server.add_insecure_port(f"0.0.0.0:{grpc_port}")
     print(f"gRPC :{grpc_port}  metrics :{metrics_port}", flush=True)
     server.start()
+
+    def stop(signum, frame):
+        # Kubernetes has already marked this pod terminating, so routers stop sending
+        # new frames; finish the frames in flight, refuse new ones, then exit.
+        server.stop(grace=float(os.environ.get("SHUTDOWN_GRACE_S", 10)))
+
+    signal.signal(signal.SIGTERM, stop)
     server.wait_for_termination()
 
 

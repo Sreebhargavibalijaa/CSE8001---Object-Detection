@@ -1,0 +1,28 @@
+[
+  {
+    "switch": 1,
+    "t_s": 52.2,
+    "from": "1280 x3",
+    "to": "640 x2",
+    "streams": 3,
+    "frames_before": 266,
+    "frames_after": 300,
+    "idsw_before": 21,
+    "idsw_after": 12,
+    "gt_boxes_before": 8166,
+    "gt_boxes_after": 8947
+  },
+  {
+    "switch": 2,
+    "t_s": 677.9,
+    "from": "640 x2",
+    "to": "1280 x3",
+    "streams": 0,
+    "frames_before": 0,
+    "frames_after": 0,
+    "idsw_before": 0,
+    "idsw_after": 0,
+    "gt_boxes_before": 0,
+    "gt_boxes_after": 0
+  }
+]

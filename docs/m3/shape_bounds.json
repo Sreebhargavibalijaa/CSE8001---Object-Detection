@@ -1,0 +1,7 @@
+{
+  "ratio_min": 1.7166666666666666,
+  "ratio_max": 4.3,
+  "margin_px": 2.0,
+  "fit_boxes": 29052,
+  "fit_on": "development slice GT pedestrians (02/04/09 first halves), not at the border"
+}
