@@ -39,3 +39,6 @@ vm_results/
 # M3 raw run data (results are summarized in docs/m3 and docs/plots)
 runs/
 *.bundle
+
+# Web demo job frames and videos
+web/jobs/
